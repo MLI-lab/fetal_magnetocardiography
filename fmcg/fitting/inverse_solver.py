@@ -890,13 +890,22 @@ class InverseSolver:
             sigma_d=config.get("BTV_r_sigma_d", 1),
             sigma_r=config.get("BTV_r_sigma_r", 1)
             )
-        if any(k in config for k in ["corr_m_weight"]):
+        # lag, window and step are sample counts, so they mean different things at
+        # different sampling rates and a caller that sets only the weight inherits
+        # whatever correlation_penalty defaults to. Forwarded here so a caller that
+        # knows its rate can hold the penalty at a fixed length in seconds; omitting
+        # them keeps the previous behaviour.
+        if any(k in config for k in ["corr_m_weight", "corr_m_lag", "corr_m_window"]):
             loss_args["corr_m"] = dict(
             weight=config.get("corr_m_weight", 0),
+            **{k: config[f"corr_m_{k}"] for k in ("lag", "window", "step")
+               if f"corr_m_{k}" in config},
             )
-        if any(k in config for k in ["corr_r_weight"]):
+        if any(k in config for k in ["corr_r_weight", "corr_r_lag", "corr_r_window"]):
             loss_args["corr_r"] = dict(
             weight=config.get("corr_r_weight", 0),
+            **{k: config[f"corr_r_{k}"] for k in ("lag", "window", "step")
+               if f"corr_r_{k}" in config},
             )
         if any(k in config for k in ["r_tv_weight"]):
             loss_args["r_tv"] = dict(
