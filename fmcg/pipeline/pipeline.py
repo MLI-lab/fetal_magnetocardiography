@@ -604,7 +604,7 @@ class Pipeline:
             "m_hat": m_hat,
             "r_hat": r_hat,
             "mdl": mdl,
-            "best_loss": mdl.best_loss.tolist(),
+            "best_loss": np.asarray(mdl.best_loss).tolist(),
             "best_i": mdl.best_i,
             "time": segment_time,
             "segment_idx": segment_idx,

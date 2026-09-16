@@ -801,7 +801,11 @@ def _ica(
             logger.debug(
                 f"Valid components found within realistic IBI range: {selected_means[valid]}"
             )
-            if len(valid) > 1 and np.diff(selected_means[valid]) < 5:
+            # valid is a boolean mask, so its length is the candidate count, not the
+            # number that passed: with one survivor np.diff returns an empty array and
+            # the comparison raises. Compare the survivors themselves.
+            chosen_means = selected_means[valid]
+            if chosen_means.size > 1 and float(np.max(np.diff(chosen_means))) < 5:
                 # If components are too similar, select the first one (with lower std)
                 chosen_idx = selected_indices[valid][0]
                 logger.debug(

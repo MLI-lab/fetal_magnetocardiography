@@ -653,8 +653,14 @@ class InverseSolver:
             # Setup optimizer parameter groups
             param_groups = self._setup_optimizer_groups(parameters, lr)
 
-            optimizer = optim2.Lamb(param_groups, weight_decay=0.0) if self.method in ["lamb", "twostep"] else \
-                optim.Adam(param_groups, weight_decay=0.0)
+            # Lamb divides each gradient element by the square root of its running second
+            # moment plus eps. The data term is a mean over tens of thousands of samples,
+            # so those gradients are small and the default 1e-6 damps the weakest of them,
+            # which on fetal MCG are the ones carrying the fetal beat. Callers that know
+            # their scale can lower it through the lr config; omitting it keeps the default.
+            opt_eps = {"eps": lr["eps"]} if isinstance(lr, dict) and lr.get("eps") else {}
+            optimizer = optim2.Lamb(param_groups, weight_decay=0.0, **opt_eps) if self.method in ["lamb", "twostep"] else \
+                optim.Adam(param_groups, weight_decay=0.0, **opt_eps)
             
             # Setup individual schedulers for each parameter group
             schedulers = self._setup_schedulers(optimizer, lr)
@@ -851,6 +857,7 @@ class InverseSolver:
             early_stopping_threshold=config.get("early_stopping_threshold", 1e-8),
             min_iter=config.get("min_iter", 500),
             cooldown_iterations=config.get("cooldown_iterations", 10),
+            **({"eps": config["eps"]} if config.get("eps") else {}),
             pos_start=config.get("lr_pos", config.get("pos_start", config.get("lr", 1e-2)))
         )
         loss_args = {}
