@@ -20,6 +20,10 @@ dependencies = [
     "neurokit2",
     "tqdm",
     "pytorch-minimize",
+    "pytorch-optimizer",
+    "padasip",
+    "psutil",
+    "PyWavelets",
 ]
 
 [project.optional-dependencies]
@@ -42,5 +46,8 @@ addopts = [
     "-v",
 ]
 
-[tool.setuptools]
-packages = ["fmcg"]
+[tool.setuptools.packages.find]
+include = ["fmcg*"]
+
+[tool.setuptools.package-data]
+"fmcg.utils.plotting" = ["*.png"]
