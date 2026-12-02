@@ -300,15 +300,22 @@ def preprocess(
     whitening_method = params.get("whitening")
     if whitening_method:
         logger.info(f"  Whitening: {whitening_method}")
-        field_clean, W = apply_whitening(
-            field_maps[~artifacts_mask],
+        clean = ~artifacts_mask
+        _, W = apply_whitening(
+            field_maps[clean],
             noise_maps,
             axis_mask,
             method=whitening_method,
             return_whitening_matrix=True,
             rescale=params.get("rescale_whitening"),
         )
-        field_maps[~artifacts_mask] = field_clean
+        # The matrix is estimated on the clean stretches, but it is applied to every
+        # sample. Writing back only the clean ones left the artifact samples in raw pT
+        # beside whitened data, which any consumer fitting or filtering the whole record
+        # then mixes: the dipole fit in the GUI did exactly that.
+        valid = axis_mask == 1
+        centered = field_maps[:, valid] - np.nanmean(field_maps[clean][:, valid], axis=0)
+        field_maps[:, valid] = centered @ W.T
     else:
         W = None
 

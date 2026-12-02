@@ -12,7 +12,7 @@ from torchmin import minimize as torchmin_minimize
 from .basis import *
 from ..utils.utils import Logger, TqdmLoggingHandler
 from ._inverse_utils import *
-from .field_model import ForwardModel
+from .field_model import ForwardModel, CurrentDipoleForwardModel
 
 logger = logging.getLogger(__name__)
 logger.propagate = False
@@ -34,6 +34,7 @@ class InverseSolver:
         whitening_matrix=None,
         loss_mask=None,
         verbose=True,
+        source_model="magnetic",
         **kwargs,
     ):
 
@@ -133,10 +134,19 @@ class InverseSolver:
         self.axis_mask = axis_mask
         #assert axis_mask.shape == (16, 3)
 
-        # initialize forward model
+        # initialize forward model (magnetic dipole vs. electric current dipole)
         if not isinstance(r_sensors, torch.Tensor):
             r_sensors = torch.tensor(r_sensors, dtype=torch.float32, device=device)
-        self.forward_model = ForwardModel(r_sensors, device=device, axis_mask=axis_mask)
+        self.source_model = source_model
+        if source_model in ("magnetic", "magnetic_dipole"):
+            self.forward_model = ForwardModel(r_sensors, device=device, axis_mask=axis_mask)
+        elif source_model in ("current", "current_dipole"):
+            self.forward_model = CurrentDipoleForwardModel(r_sensors, device=device, axis_mask=axis_mask)
+        else:
+            raise ValueError(
+                f"Unknown source_model {source_model!r}; expected one of "
+                "'magnetic'/'magnetic_dipole' or 'current'/'current_dipole'."
+            )
 
         if whitening_matrix is not None and isinstance(whitening_matrix, (list, np.ndarray)):
             whitening_matrix = torch.tensor(whitening_matrix, dtype=torch.float32, device=device)
@@ -643,8 +653,14 @@ class InverseSolver:
             # Setup optimizer parameter groups
             param_groups = self._setup_optimizer_groups(parameters, lr)
 
-            optimizer = optim2.Lamb(param_groups, weight_decay=0.0) if self.method in ["lamb", "twostep"] else \
-                optim.Adam(param_groups, weight_decay=0.0)
+            # Lamb divides each gradient element by the square root of its running second
+            # moment plus eps. The data term is a mean over tens of thousands of samples,
+            # so those gradients are small and the default 1e-6 damps the weakest of them,
+            # which on fetal MCG are the ones carrying the fetal beat. Callers that know
+            # their scale can lower it through the lr config; omitting it keeps the default.
+            opt_eps = {"eps": lr["eps"]} if isinstance(lr, dict) and lr.get("eps") else {}
+            optimizer = optim2.Lamb(param_groups, weight_decay=0.0, **opt_eps) if self.method in ["lamb", "twostep"] else \
+                optim.Adam(param_groups, weight_decay=0.0, **opt_eps)
             
             # Setup individual schedulers for each parameter group
             schedulers = self._setup_schedulers(optimizer, lr)
@@ -841,6 +857,7 @@ class InverseSolver:
             early_stopping_threshold=config.get("early_stopping_threshold", 1e-8),
             min_iter=config.get("min_iter", 500),
             cooldown_iterations=config.get("cooldown_iterations", 10),
+            **({"eps": config["eps"]} if config.get("eps") else {}),
             pos_start=config.get("lr_pos", config.get("pos_start", config.get("lr", 1e-2)))
         )
         loss_args = {}
@@ -880,13 +897,22 @@ class InverseSolver:
             sigma_d=config.get("BTV_r_sigma_d", 1),
             sigma_r=config.get("BTV_r_sigma_r", 1)
             )
-        if any(k in config for k in ["corr_m_weight"]):
+        # lag, window and step are sample counts, so they mean different things at
+        # different sampling rates and a caller that sets only the weight inherits
+        # whatever correlation_penalty defaults to. Forwarded here so a caller that
+        # knows its rate can hold the penalty at a fixed length in seconds; omitting
+        # them keeps the previous behaviour.
+        if any(k in config for k in ["corr_m_weight", "corr_m_lag", "corr_m_window"]):
             loss_args["corr_m"] = dict(
             weight=config.get("corr_m_weight", 0),
+            **{k: config[f"corr_m_{k}"] for k in ("lag", "window", "step")
+               if f"corr_m_{k}" in config},
             )
-        if any(k in config for k in ["corr_r_weight"]):
+        if any(k in config for k in ["corr_r_weight", "corr_r_lag", "corr_r_window"]):
             loss_args["corr_r"] = dict(
             weight=config.get("corr_r_weight", 0),
+            **{k: config[f"corr_r_{k}"] for k in ("lag", "window", "step")
+               if f"corr_r_{k}" in config},
             )
         if any(k in config for k in ["r_tv_weight"]):
             loss_args["r_tv"] = dict(
@@ -1062,3 +1088,26 @@ class InverseSolver:
                 absolute_m_error.mean(axis=(0, -1)).mean(),
                 absolute_r_error.mean(axis=(0, -1)).mean(),
             )
+
+    def get_forward_solution(self, m_hat, r_hat, source_type="fetal", as_numpy=True):
+        "Computes the forward solution given the estimated parameters m_hat and r_hat."
+      
+        if source_type == "fetal":
+            idx = range(0,1)
+        elif source_type == "maternal":
+            idx = range(1,2)
+        else:
+            idx = range(0,2)
+
+        if not isinstance(m_hat, torch.Tensor):
+            m_hat = torch.tensor(m_hat, dtype=torch.float32, device=self.device)
+        if not isinstance(r_hat, torch.Tensor):
+            r_hat = torch.tensor(r_hat, dtype=torch.float32, device=self.device)
+
+
+        field =  self.forward_model.forward_linear(r_hat[:, idx, :], m_hat[:, idx, :], as_numpy=False)[:, self.axis_mask] @ self.whitening_matrix.T
+
+        if as_numpy:
+            return field.detach().cpu().numpy()
+        else:
+            return field
